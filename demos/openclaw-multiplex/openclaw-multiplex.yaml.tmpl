@@ -1,0 +1,144 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Three ActorTemplates share a 2-pod WorkerPool, so substrate must suspend
+# at least one actor at any moment — the multiplex pressure that makes the
+# suspend/resume behavior visible. Each actor is a long-running OpenClaw
+# personal-assistant gateway; substrate snapshots its full RAM + filesystem
+# (persona, memory, chat sessions) on suspend and restores them on resume.
+#
+# OPENAI_API_KEY, OPENAI_BASE_URL, OPENCLAW_MODEL_ID, and
+# OPENCLAW_MODEL_NAME are substituted into the ActorTemplate container env as
+# plain values at apply time. This demo targets a self-hosted,
+# OpenAI-compatible model endpoint (vLLM, Ollama, TGI, llama.cpp server, LM
+# Studio, LocalAI, …) rather than a hosted provider. Set OPENAI_API_KEY to any
+# non-empty placeholder for a no-auth server. Set OPENAI_BASE_URL to the
+# endpoint reachable from inside the actor (an in-cluster Service DNS name for
+# a model deployed in the same cluster, e.g. http://vllm.models.svc.cluster.local:8000/v1).
+# Set OPENCLAW_MODEL_ID to the model id served by that endpoint (e.g.
+# glm-5.2-nvfp4) and OPENCLAW_MODEL_NAME to a human-readable name.
+#
+# WORKLOAD_IMAGE is the resolved sha256-digest reference for the
+# openclaw-multiplex-demo-workload image — built and pushed to
+# ${KO_DOCKER_REPO} by `./hack/install-ate.sh --deploy-demo-openclaw-multiplex`,
+# substituted into this template at apply time.
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openclaw-multiplex-demo
+
+---
+
+# 2 worker replicas for 3 actors — the multiplex pressure that makes the
+# substrate suspend/resume behavior visible.
+apiVersion: ate.dev/v1alpha1
+kind: WorkerPool
+metadata:
+  name: openclaw-workerpool
+  namespace: openclaw-multiplex-demo
+  labels:
+    workload: openclaw-multiplex
+spec:
+  replicas: 2
+  ateomImage: ko://github.com/agent-substrate/substrate/cmd/ateom-gvisor
+
+---
+
+# Three ActorTemplates, each running the OpenClaw workload image with a
+# distinct persona. Each template spawns one named actor, so there are
+# 3 actors competing for 2 worker pods → substrate must suspend at least
+# one at any moment.
+
+apiVersion: ate.dev/v1alpha1
+kind: ActorTemplate
+metadata:
+  name: lobster-luna
+  namespace: openclaw-multiplex-demo
+spec:
+  containers:
+  - name: openclaw
+    image: ${WORKLOAD_IMAGE}
+    env:
+    - name: ACTOR_NAME
+      value: "luna"
+    - name: OPENAI_API_KEY
+      value: "${OPENAI_API_KEY}"
+    - name: OPENAI_BASE_URL
+      value: "${OPENAI_BASE_URL}"
+    - name: OPENCLAW_MODEL_ID
+      value: "${OPENCLAW_MODEL_ID}"
+    - name: OPENCLAW_MODEL_NAME
+      value: "${OPENCLAW_MODEL_NAME}"
+  workerSelector:
+    matchLabels:
+      workload: openclaw-multiplex
+  snapshotsConfig:
+    location: gs://${BUCKET_NAME}/openclaw-multiplex-demo/
+
+---
+
+apiVersion: ate.dev/v1alpha1
+kind: ActorTemplate
+metadata:
+  name: lobster-mars
+  namespace: openclaw-multiplex-demo
+spec:
+  containers:
+  - name: openclaw
+    image: ${WORKLOAD_IMAGE}
+    env:
+    - name: ACTOR_NAME
+      value: "mars"
+    - name: OPENAI_API_KEY
+      value: "${OPENAI_API_KEY}"
+    - name: OPENAI_BASE_URL
+      value: "${OPENAI_BASE_URL}"
+    - name: OPENCLAW_MODEL_ID
+      value: "${OPENCLAW_MODEL_ID}"
+    - name: OPENCLAW_MODEL_NAME
+      value: "${OPENCLAW_MODEL_NAME}"
+  workerSelector:
+    matchLabels:
+      workload: openclaw-multiplex
+  snapshotsConfig:
+    location: gs://${BUCKET_NAME}/openclaw-multiplex-demo/
+
+---
+
+apiVersion: ate.dev/v1alpha1
+kind: ActorTemplate
+metadata:
+  name: lobster-orion
+  namespace: openclaw-multiplex-demo
+spec:
+  containers:
+  - name: openclaw
+    image: ${WORKLOAD_IMAGE}
+    env:
+    - name: ACTOR_NAME
+      value: "orion"
+    - name: OPENAI_API_KEY
+      value: "${OPENAI_API_KEY}"
+    - name: OPENAI_BASE_URL
+      value: "${OPENAI_BASE_URL}"
+    - name: OPENCLAW_MODEL_ID
+      value: "${OPENCLAW_MODEL_ID}"
+    - name: OPENCLAW_MODEL_NAME
+      value: "${OPENCLAW_MODEL_NAME}"
+  workerSelector:
+    matchLabels:
+      workload: openclaw-multiplex
+  snapshotsConfig:
+    location: gs://${BUCKET_NAME}/openclaw-multiplex-demo/
