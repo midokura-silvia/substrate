@@ -83,6 +83,19 @@ demo-openclaw-multiplex_deploy() {
   fi
   log_step "  workload image: ${workload_image}"
 
+  local route_timeout="5m"
+  local router=atenet-router
+  local current_args
+  current_args=$(kubectl -n ate-system get deploy "${router}" -o jsonpath='{.spec.template.spec.containers[0].args}' 2>/dev/null || true)
+  if [[ "${current_args}" =~ route-timeout ]]; then
+    log_step "  ${router} already has a route-timeout: ${current_args}"
+  else
+    log_step "  ${router}: appending --route-timeout=${route_timeout} (raised for long agent turns)"
+    kubectl -n ate-system patch deploy "${router}" \
+      --type='json' "--patch=[{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/args/-\",\"value\":\"--route-timeout=${route_timeout}\"}]"
+    kubectl -n ate-system rollout status deploy/"${router}" --timeout=60s >/dev/null
+  fi
+
   sed -e "s|\${BUCKET_NAME}|${BUCKET_NAME}|g" \
       -e "s|\${OPENAI_API_KEY}|${OPENAI_API_KEY}|g" \
       -e "s|\${OPENAI_BASE_URL}|${OPENAI_BASE_URL}|g" \
