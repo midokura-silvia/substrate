@@ -81,7 +81,9 @@ fi
 
 cleanup() {
   echo "[openclaw-actor:${ACTOR_NAME}] received signal; stopping"
-  [ -n "${FORWARD_PID:-}" ] && kill -TERM "$FORWARD_PID" 2>/dev/null || true
+  if [ -n "${FORWARD_PID:-}" ]; then
+    kill -TERM "$FORWARD_PID" 2>/dev/null || true
+  fi
   exit 0
 }
 trap cleanup TERM INT
