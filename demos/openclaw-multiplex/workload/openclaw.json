@@ -1,0 +1,70 @@
+{
+  // OpenClaw gateway config for the substrate demo.
+  // See https://docs.openclaw.ai/gateway/configuration-reference.
+  //
+  // Enables the OpenAI-compatible HTTP API (POST /v1/chat/completions) on the
+  // gateway port so the dashboard's "Give a task" button can drive a real
+  // agent turn over HTTP. Also wires the self-hosted model endpoint (passed in
+  // via OPENAI_BASE_URL / OPENAI_API_KEY / OPENCLAW_MODEL_ID / OPENCLAW_MODEL_NAME
+  // env vars from the ActorTemplate) as the agent's primary model provider.
+
+  // Agent model: use the self-hosted endpoint as the primary model.
+  // OPENCLAW_MODEL_ID (model id, e.g. "glm-5.2-nvfp4") comes from the
+  // ActorTemplate env vars.
+  "agents": {
+    "defaults": {
+      "model": {
+        "primary": "self-hosted/${OPENCLAW_MODEL_ID}"
+      }
+    }
+  },
+
+  // Custom provider pointing at the self-hosted OpenAI-compatible endpoint.
+  // OPENAI_BASE_URL and OPENAI_API_KEY come from the ActorTemplate env vars
+  // (substituted at deploy time). The provider id "self-hosted" matches the
+  // model ref above.
+  "models": {
+    "mode": "merge",
+    "providers": {
+      "self-hosted": {
+        "baseUrl": "${OPENAI_BASE_URL}",
+        "apiKey": "${OPENAI_API_KEY}",
+        "api": "openai-completions",
+        "timeoutSeconds": 120,
+        "models": [
+          {
+            "id": "${OPENCLAW_MODEL_ID}",
+            "name": "${OPENCLAW_MODEL_NAME}",
+            "reasoning": false,
+            "input": ["text"],
+            "contextWindow": 128000,
+            "maxTokens": 32000
+          }
+        ]
+      }
+    }
+  },
+
+  "gateway": {
+    "port": 18789,
+    // Bind on all interfaces so substrate's atunnel can reach the HTTP endpoint
+    // from outside the sandbox (atunnel forwards to the actor's port 80, which
+    // the entrypoint maps to this gateway port). Loopback bind would be
+    // unreachable from atunnel.
+    "bind": "lan",
+    "auth": {
+      // Token auth so the gateway accepts a lan bind. The token is baked into
+      // the image and also sent by the dashboard's chat-completion calls.
+      // Substrate's own gateway (atenet-router) authenticates inbound traffic
+      // with mTLS before it reaches the actor, so this token is defense-in-depth
+      // inside the sandbox, not the primary auth boundary.
+      "mode": "token",
+      "token": "substrate-openclaw-demo"
+    },
+    "http": {
+      "endpoints": {
+        "chatCompletions": { "enabled": true }
+      }
+    }
+  }
+}
