@@ -235,6 +235,12 @@ limitations under the License.
   <div class="task-entry">
     <textarea id="task-input" class="task-input" rows="2" placeholder="Tell the agent a secret, and ask it to repeat it back…"></textarea>
   </div>
+  <div class="task-entry" style="display: flex; gap: .4em; align-items: center;">
+    <label for="actor-select" style="color: var(--dim); font-size: .82em; flex-shrink: 0;">Target actor</label>
+    <select id="actor-select" class="actor-select" style="flex: 1; min-width: 0; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: .3em .45em; font-size: .85em;">
+      <option value="">(any suspended actor)</option>
+    </select>
+  </div>
   <div id="task-list" class="task-list">
     <div class="task-empty">no tasks yet &mdash; type a task and click <em>Give a task</em> to start</div>
   </div>
@@ -315,6 +321,7 @@ async function refresh() {
     if (ar.error) errors.push("actors: " + ar.error);
     actors = ar.actors || [];
   } catch (e) { errors.push("actors: " + e.message); }
+  renderActorSelect(actors);
   try {
     const ts = await fetchJSON("/api/task-status");
     assignments = ts.assignments || [];
@@ -433,11 +440,27 @@ function relTime(epochSec) {
   return m + "m " + (delta % 60) + "s ago";
 }
 
+function renderActorSelect(actors) {
+  const sel = document.getElementById("actor-select");
+  if (!sel) return;
+  const prev = sel.value;
+  const options = [""];
+  for (const a of (actors || [])) {
+    if (a && a.name) options.push(a.name);
+  }
+  sel.innerHTML = options.map(n =>
+    n === ""
+      ? `<option value="">(any suspended actor)</option>`
+      : `<option value="${escapeHtml(n)}" ${n === prev ? "selected" : ""}>${escapeHtml(n)}</option>`
+  ).join("");
+}
+
 async function giveTask() {
   const btn = document.getElementById("give-task-btn");
   const feedback = document.getElementById("task-feedback");
   const input = document.getElementById("task-input");
   const taskText = (input.value || "").trim();
+  const targetActor = (document.getElementById("actor-select").value || "").trim();
   btn.disabled = true;
   feedback.textContent = "assigning…";
   try {
@@ -445,7 +468,7 @@ async function giveTask() {
       method: "POST",
       cache: "no-store",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ task: taskText }),
+      body: JSON.stringify({ task: taskText, actor: targetActor }),
     });
     const body = await r.json();
     if (!r.ok || body.error) {

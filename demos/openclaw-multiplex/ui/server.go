@@ -184,15 +184,15 @@ func newKubeClient() (*kubernetes.Clientset, error) {
 // actorStatusString maps the proto Status enum to the human-readable
 // phase string the UI's badge logic understands (running / suspended
 // / etc).
-func actorStatusString(s ateapipb.Actor_Status) string {
+func actorStatusString(s ateapipb.ActorState) string {
 	switch s {
-	case ateapipb.Actor_STATUS_RESUMING:
+	case ateapipb.ActorState_ACTOR_STATE_RESUMING:
 		return "Resuming"
-	case ateapipb.Actor_STATUS_RUNNING:
+	case ateapipb.ActorState_ACTOR_STATE_RUNNING:
 		return "Running"
-	case ateapipb.Actor_STATUS_SUSPENDING:
+	case ateapipb.ActorState_ACTOR_STATE_SUSPENDING:
 		return "Suspending"
-	case ateapipb.Actor_STATUS_SUSPENDED:
+	case ateapipb.ActorState_ACTOR_STATE_SUSPENDED:
 		return "Suspended"
 	default:
 		return "?"
@@ -204,7 +204,7 @@ func actorStatusString(s ateapipb.Actor_Status) string {
 // The UI's badgeFor() treats "running" as green; "idle" falls through
 // to the neutral badge, which is the right visual treatment.
 func workerPhase(w *ateapipb.Worker) string {
-	if w.Assignment != nil && w.Assignment.Actor != nil && w.Assignment.Actor.Name != "" {
+	if w.Status != nil && w.Status.Assignment != nil && w.Status.Assignment.Actor != nil && w.Status.Assignment.Actor.Name != "" {
 		return "Running"
 	}
 	return "Idle"
@@ -259,12 +259,12 @@ func computeState(ctx context.Context, asg *assignment) string {
 		if a.GetMetadata().GetName() != asg.Agent {
 			continue
 		}
-		switch a.GetStatus() {
-		case ateapipb.Actor_STATUS_RESUMING:
+		switch a.GetStatus().GetState() {
+		case ateapipb.ActorState_ACTOR_STATE_RESUMING:
 			return stateQueued
-		case ateapipb.Actor_STATUS_RUNNING:
+		case ateapipb.ActorState_ACTOR_STATE_RUNNING:
 			return stateRunning
-		case ateapipb.Actor_STATUS_SUSPENDED, ateapipb.Actor_STATUS_SUSPENDING:
+		case ateapipb.ActorState_ACTOR_STATE_SUSPENDED, ateapipb.ActorState_ACTOR_STATE_SUSPENDING:
 			return stateCompleted
 		}
 	}
@@ -301,7 +301,7 @@ func nowSec() float64 {
 // OpenClaw HTTP endpoint (/v1/chat/completions on port 80 inside the worker
 // pod) and stores the real agent response. The task genuinely reaches the
 // agent through OpenClaw's OpenAI-compatible API.
-func giveTask(ctx context.Context, task string) (*assignment, string) {
+func giveTask(ctx context.Context, actor, task string) (*assignment, string) {
 	if ateClient == nil {
 		return nil, "ateapi client not initialized"
 	}
@@ -320,14 +320,30 @@ func giveTask(ctx context.Context, task string) (*assignment, string) {
 		if namespace != "" && a.GetActorTemplateNamespace() != "" && a.GetActorTemplateNamespace() != namespace {
 			continue
 		}
-		if a.GetStatus() == ateapipb.Actor_STATUS_SUSPENDED {
+		if a.GetStatus().GetState() == ateapipb.ActorState_ACTOR_STATE_SUSPENDED {
 			suspended = append(suspended, a.GetMetadata().GetName())
 		}
 	}
 	if len(suspended) == 0 {
 		return nil, "no suspended agents available to resume"
 	}
-	agent := suspended[rand.Intn(len(suspended))]
+	// When the operator names a target actor, use it verbatim (after
+	// confirming it's actually suspended here); otherwise pick a random one.
+	agent := actor
+	valid := false
+	if agent != "" {
+		for _, s := range suspended {
+			if s == agent {
+				valid = true
+				break
+			}
+		}
+		if !valid {
+			return nil, fmt.Sprintf("actor %q is not suspended or not found; suspended actors: %v", agent, suspended)
+		}
+	} else {
+		agent = suspended[rand.Intn(len(suspended))]
+	}
 
 	// 1. Resume the actor via the control plane.
 	resumeCtx, resumeCancel := context.WithTimeout(ctx, 60*time.Second)
@@ -397,7 +413,7 @@ func waitForActorRunning(actorName string, timeout time.Duration) (string, strin
 			continue
 		}
 		for _, a := range resp.GetActors() {
-			if a.GetMetadata().GetName() != actorName || a.GetStatus() != ateapipb.Actor_STATUS_RUNNING {
+			if a.GetMetadata().GetName() != actorName || a.GetStatus().GetState() != ateapipb.ActorState_ACTOR_STATE_RUNNING {
 				continue
 			}
 			// Actor is RUNNING; resolve its worker pod. Transiently
@@ -409,10 +425,10 @@ func waitForActorRunning(actorName string, timeout time.Duration) (string, strin
 				break // retry on the next poll
 			}
 			for _, w := range wresp.GetWorkers() {
-				if w.GetAssignment() == nil || w.GetAssignment().GetActor() == nil {
+				if w.GetStatus() == nil || w.GetStatus().GetAssignment() == nil || w.GetStatus().GetAssignment().GetActor() == nil {
 					continue
 				}
-				if w.GetAssignment().GetActor().GetName() == actorName {
+				if w.GetStatus().GetAssignment().GetActor().GetName() == actorName {
 					return w.GetWorkerPod(), w.GetIp()
 				}
 			}
@@ -572,7 +588,7 @@ func handlePods(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		ready := false
-		if wk.Assignment != nil && wk.Assignment.Actor != nil && wk.Assignment.Actor.Name != "" {
+		if wk.Status != nil && wk.Status.Assignment != nil && wk.Status.Assignment.Actor != nil && wk.Status.Assignment.Actor.Name != "" {
 			ready = true
 		}
 		pods = append(pods, podSummary{
@@ -627,7 +643,7 @@ func handleActors(w http.ResponseWriter, r *http.Request) {
 		actors = append(actors, actorSummary{
 			Kind:    "Actor",
 			Name:    a.GetMetadata().GetName(),
-			Phase:   actorStatusString(a.GetStatus()),
+			Phase:   actorStatusString(a.GetStatus().GetState()),
 			Message: msg,
 		})
 	}
@@ -685,7 +701,8 @@ func handleGiveTask(w http.ResponseWriter, r *http.Request) {
 	// use it verbatim so the operator can inject arbitrary state/prompts into
 	// the agent. Otherwise fall back to a random predefined task.
 	var body struct {
-		Task string `json:"task"`
+		Task  string `json:"task"`
+		Actor string `json:"actor"`
 	}
 	if r.Body != nil {
 		raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
@@ -697,7 +714,7 @@ func handleGiveTask(w http.ResponseWriter, r *http.Request) {
 		task = predefinedTasks[rand.Intn(len(predefinedTasks))]
 	}
 
-	asg, errMsg := giveTask(r.Context(), task)
+	asg, errMsg := giveTask(r.Context(), strings.TrimSpace(body.Actor), task)
 	if errMsg != "" {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": errMsg})
 		return
@@ -742,7 +759,7 @@ func main() {
 	// verifies ateapi's serving cert against the live ClusterTrustBundle;
 	// an empty endpoint auto-port-forwards to svc/api in ate-system.
 	log.Printf("[ui] connecting to ateapi (endpoint=%q; empty = auto port-forward to svc/api)", ateapiAddr)
-	cli, err := ateclient.NewClient(context.Background(), "", "", ateapiAddr, false)
+	cli, err := ateclient.NewClient(context.Background(), "", "", ateapiAddr, "", false)
 	if err != nil {
 		log.Fatalf("connect ateapi: %v", err)
 	}
